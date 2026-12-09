@@ -1,5 +1,6 @@
 import time
 from typing import Dict, List, Optional, Set, Tuple
+from bolna.helpers.backchannel import is_backchannel
 from bolna.helpers.logger_config import configure_logger
 
 logger = configure_logger(__name__)
@@ -123,6 +124,8 @@ class InterruptionManager:
             return False
 
         transcript_stripped = transcript.strip()
+        if is_backchannel(transcript_stripped):
+            return False
         return (
             word_count > self.number_of_words_for_interruption
             or transcript_stripped in self.accidental_interruption_phrases
@@ -140,6 +143,8 @@ class InterruptionManager:
             return False
 
         transcript_stripped = transcript.strip()
+        if is_backchannel(transcript_stripped):
+            return True
         return (
             word_count <= self.number_of_words_for_interruption
             and transcript_stripped not in self.accidental_interruption_phrases
