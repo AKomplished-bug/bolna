@@ -32,6 +32,7 @@ def _history(reply_committed=True):
 
 def _make_tm(*, history, audio_playing, response_in_pipeline=False, regen_armed=False, ms_since_final=1000):
     tm = MagicMock()
+    tm.input_capture = None
     tm.hangup_triggered = False
     tm._end_call_in_progress = False
     tm.function_call_in_flight = False

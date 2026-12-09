@@ -107,6 +107,7 @@ def _make_tm(
     *, end_call_in_progress, hangup_triggered, function_call_in_flight=False, hangup_interruptible_window=False
 ):
     tm = MagicMock()
+    tm.input_capture = None
     tm.hangup_triggered = hangup_triggered
     tm._end_call_in_progress = end_call_in_progress
     tm.function_call_in_flight = function_call_in_flight

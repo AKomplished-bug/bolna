@@ -431,6 +431,8 @@ class TaskManager(BaseManager):
     # branch would raise AttributeError there — and that loop's handler sits outside its while,
     # so the loop would exit and the caller would hear nothing at all.
     lid_playback_gate = None
+    input_capture = None
+    input_capture_task = None
 
     def __init__(
         self,
