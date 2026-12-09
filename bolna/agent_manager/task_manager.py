@@ -10658,6 +10658,19 @@ class TaskManager(BaseManager):
         )
         return str(response.get("body"))
 
+    async def __prewarm_llm(self):
+        """Pay the LLM connection handshake while the welcome message plays, not on the first reply."""
+        try:
+            await asyncio.wait_for(
+                self.tools["llm_agent"].llm.generate(
+                    [self.system_prompt, {"role": "user", "content": "Reply with exactly: ok"}]
+                ),
+                timeout=5,
+            )
+            logger.info("LLM connection prewarmed")
+        except Exception as e:
+            logger.info(f"LLM prewarm skipped: {e}")
+
     async def run(self):
         self._component_error = None  # Reset for each run
         self._error_logged = False
@@ -10675,6 +10688,7 @@ class TaskManager(BaseManager):
                 else:
                     if self.input_capture is not None:
                         self.__refresh_capture_block()
+                    self.llm_prewarm_task = asyncio.create_task(self.__prewarm_llm())
                     # In the case of web call we would play the first message once we receive the init event
                     # The other chat openings run in the LLM loop, ahead of the customer's first message.
                     if self.turn_based_conversation and self.chat_first_turn == ChatFirstTurn.WELCOME:
