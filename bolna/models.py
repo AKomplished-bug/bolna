@@ -1195,6 +1195,8 @@ class ConversationConfig(BaseModel):
     # [silence] re-prompts per silence period; None uses DEFAULT_MAX_SILENCE_REPEATS, 0 turns them off
     # unless the node has a _silence_repeats exit edge; ignored when hangup_after_silence is 0
     max_silence_repeats: Optional[int] = None
+    # Collect a reference number read out over several turns; see bolna/helpers/input_capture.py
+    input_capture: Optional[Dict[str, Any]] = None
     incremental_delay: Optional[int] = 900  # use this to incrementally delay to handle long pauses
     number_of_words_for_interruption: Optional[int] = (
         1  # Maybe send half second of empty noise if needed for a while as soon as we get speaking true in nitro, use that to delay

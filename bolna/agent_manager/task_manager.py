@@ -78,6 +78,7 @@ from bolna.helpers.function_calling_helpers import (
 )
 from bolna.helpers.prompt_transcript import with_prompt_transcript
 from bolna.helpers.conversation_history import ConversationHistory
+from bolna.helpers.input_capture import WAIT_FOR_CALLER_TOOL, InputCapture
 from .base_manager import BaseManager
 from .interruption_manager import InterruptionManager
 from bolna.agent_types import *
@@ -1145,6 +1146,19 @@ class TaskManager(BaseManager):
                     "tool as the fallback switch path for this call"
                 )
             self.__inject_switch_language_tool()
+
+        capture_config = (self.conversation_config or {}).get("input_capture") or {}
+        self.input_capture = None
+        self.input_capture_task = None
+        if capture_config.get("enabled") and self._is_conversation_task():
+            self.input_capture = InputCapture(capture_config)
+            api_tools = self.kwargs.get("api_tools") or {"tools": [], "tools_params": {}}
+            tools = api_tools.get("tools") or []
+            if isinstance(tools, str):
+                tools = json.loads(tools)
+            api_tools["tools"] = tools + self.input_capture.tool_definitions()
+            api_tools.setdefault("tools_params", {}).update(self.input_capture.tools_params())
+            self.kwargs["api_tools"] = api_tools
 
         # Only simple and knowledge-base agents get update_memory; graph agents carry values node to node.
         self.call_memory = None
@@ -4505,6 +4519,19 @@ class TaskManager(BaseManager):
             self.execute_function_call_task = None
             return
 
+        if self.input_capture is not None and called_fun == WAIT_FOR_CALLER_TOOL:
+            if not self.input_capture.is_holding():
+                self.input_capture.start_hold("tool")
+                self.__schedule_capture_flush(self.input_capture.hold_seconds)
+            self.__refresh_capture_block()
+            logger.info(f"input_capture tool={called_fun} turn={turn_id}")
+            self.check_if_user_online = self.conversation_config.get("check_if_user_online", True)
+            self.conversation_history.attach_tool_calls_to_turn(turn_id, resp["model_response"])
+            self.conversation_history.append_tool_result(resp.get("tool_call_id", ""), json.dumps({"status": "ok"}))
+            # The filler was the acknowledgement, so no follow-up turn.
+            self.execute_function_call_task = None
+            return
+
         if called_fun == UPDATE_MEMORY_FUNCTION_NAME and self.call_memory is not None:
             updates = resp.get("updates")
             convert_to_request_log(
@@ -5105,6 +5132,10 @@ class TaskManager(BaseManager):
                     return
 
                 data = llm_message.data
+                if self.input_capture is not None and isinstance(data, str) and not self.input_capture.collecting:
+                    data = self.input_capture.take_marker(data)
+                    if self.input_capture.collecting:
+                        self.__refresh_capture_block()
                 end_of_llm_stream = llm_message.end_of_stream
                 latency = llm_message.latency
                 llm_stream_end_ts = time.time()
@@ -6387,6 +6418,80 @@ class TaskManager(BaseManager):
         )
         self.kickoff_llm_generation(transcriber_message, meta_info)
 
+    def __capture_caller_input(self, transcriber_message, meta_info):
+        """Mine a final for the reference being collected; None when it is held back from the LLM.
+
+        Runs in the transcript handler itself, so fragments land in order with no extra round trip.
+        A fragment that ends mid-number waits a settle window for the rest; one said during a hold
+        window waits for the window to end; anything else goes on with the held fragments merged in.
+        """
+        capture = self.input_capture
+        capture.collect_if_asked(self.conversation_history.last_assistant_content())
+        if not capture.is_collecting():
+            return transcriber_message
+        # The model decides on a hold through wait_for_caller; this only marks a fallback candidate.
+        asks_for_time = not capture.is_holding() and capture.asks_for_time(transcriber_message)
+        capture.hold_candidate_at = time.time() if asks_for_time else None
+        found = capture.absorb(transcriber_message)
+        logger.info(
+            "BOLNA_TRACE_TM input_capture field=%s length=%s holding=%s found=%s",
+            capture.field,
+            len(capture.value),
+            capture.is_holding(),
+            found,
+        )
+
+        if capture.is_holding() and not capture.is_complete():
+            self.__hold_back(transcriber_message, meta_info, delay=capture.hold_until - time.time())
+            return None
+        if capture.is_holding():
+            capture.end_hold()
+            self.input_capture_task.cancel()
+        elif found and not capture.is_complete() and not asks_for_time:
+            self.__hold_back(transcriber_message, meta_info, delay=capture.settle_seconds)
+            return None
+
+        self.__refresh_capture_block()
+        held_text, held_meta = capture.take_pending()
+        if held_meta is not None:
+            self._retire_dropped_response(held_meta, "input_capture_merged")
+        return f"{held_text} {transcriber_message}".strip() if held_text else transcriber_message
+
+    def __hold_back(self, transcriber_message, meta_info, delay):
+        replaced = self.input_capture.buffer(transcriber_message, meta_info)
+        if replaced is not None:
+            self._retire_dropped_response(replaced, "input_capture_buffered")
+        self.__refresh_capture_block()
+        self.__schedule_capture_flush(delay)
+
+    def __schedule_capture_flush(self, delay):
+        if self.input_capture_task is not None and not self.input_capture_task.done():
+            self.input_capture_task.cancel()
+        self.input_capture_task = asyncio.create_task(self.__flush_captured_input(max(delay, 0)))
+
+    async def __flush_captured_input(self, delay):
+        """Send the held fragments to the LLM as one turn once the settle or hold window has passed."""
+        await asyncio.sleep(delay)
+        capture = self.input_capture
+        capture.end_hold()
+        # Silence is measured from here, or a 10s hold would trip the online check and hangup at once.
+        self.last_transmitted_timestamp = time.time()
+        self.__refresh_capture_block()
+        held_text, held_meta = capture.take_pending()
+        if held_meta is None:
+            return
+        held_meta["input_capture_flush"] = True
+        await self._handle_transcriber_output("llm", held_text, held_meta)
+
+    def __refresh_capture_block(self) -> None:
+        current = self.system_prompt.get("content") or ""
+        new_prompt = self.input_capture.with_block(current)
+        if new_prompt == current:
+            return
+        self.conversation_history.update_system_prompt(new_prompt)
+        self.system_prompt["content"] = new_prompt
+        self._invalidate_response_chain()
+
     async def _handle_transcriber_output(self, next_task, transcriber_message, meta_info):
         logger.info(
             "BOLNA_TRACE_TM handle_transcript next=%s seq=%s turn=%s response_uid=%s group_uid=%s request_id=%s text_len=%s text=%r",
@@ -6432,6 +6537,11 @@ class TaskManager(BaseManager):
             return
 
         await self.language_detector.collect_transcript(transcriber_message)
+
+        if next_task == "llm" and self.input_capture is not None and not meta_info.pop("input_capture_flush", False):
+            transcriber_message = self.__capture_caller_input(transcriber_message, meta_info)
+            if transcriber_message is None:
+                return
 
         current_sequence_id = meta_info.get("sequence_id")
         activity = self._inflight_response_activity(exclude_sequence_id=current_sequence_id)
@@ -6726,6 +6836,10 @@ class TaskManager(BaseManager):
                         # The interruptible goodbye is exempt: its tool result is already recorded.
                         if self.function_call_in_flight and self._hangup_interruptible_window is not True:
                             logger.info(f"Tool call in flight; deferring interim barge-in {transcript_content!r}")
+                            continue
+
+                        # A caller reading digits aloud during a hold window is not talking over the agent.
+                        if self.input_capture is not None and self.input_capture.is_holding():
                             continue
 
                         if self.interruption_manager.should_trigger_interruption(
@@ -9590,6 +9704,10 @@ class TaskManager(BaseManager):
             if self._trunk_transfer_ringing():
                 continue
 
+            # The caller asked for time to find a reference: no online check or hangup until it ends.
+            if self.input_capture is not None and self.input_capture.is_holding():
+                continue
+
             # An in-flight LLM task (including a tool-call API request + follow-up generation
             # running inside it) means a response is still being produced even though
             # response_in_pipeline has flipped False after the filler audio. Treat that
@@ -9605,6 +9723,16 @@ class TaskManager(BaseManager):
                 or (self.execute_function_call_task is not None and not self.execute_function_call_task.done())
                 or any(not task.done() for task in getattr(self, "_s2s_tool_tasks", ()))
             )
+
+            capture = self.input_capture
+            if capture is not None and capture.hold_candidate_at is not None and not has_pending_generation:
+                # The model's turn ended without wait_for_caller: fall back to the caller's own words.
+                remaining = capture.hold_seconds - (time.time() - capture.hold_candidate_at)
+                capture.hold_candidate_at = None
+                if remaining > 1:
+                    capture.start_hold("regex", remaining)
+                    self.__schedule_capture_flush(remaining)
+                    continue
 
             time_since_last_spoken_ai_word = time.time() - self.compute_last_ai_audio_timestamp()
             time_since_user_last_spoke = (
@@ -10545,6 +10673,8 @@ class TaskManager(BaseManager):
                     # runner owns its own output, hangup and DTMF tasks.
                     tasks.append(asyncio.create_task(self._run_s2s_conversation()))
                 else:
+                    if self.input_capture is not None:
+                        self.__refresh_capture_block()
                     # In the case of web call we would play the first message once we receive the init event
                     # The other chat openings run in the LLM loop, ahead of the customer's first message.
                     if self.turn_based_conversation and self.chat_first_turn == ChatFirstTurn.WELCOME:
