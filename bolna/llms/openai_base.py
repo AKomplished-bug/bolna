@@ -377,13 +377,9 @@ class OpenAICompatibleLLM(BaseLLM):
     def _interruption_hint_text(heard_text: str, unheard_text: Optional[str] = None) -> str:
         heard = (heard_text or "").strip()
         unheard = (unheard_text or "").strip()
-        if not unheard:
-            return f'[Your previous response was interrupted. The user only heard: "{heard}". Adapt accordingly.]'
-        return (
-            f'[Your previous response was interrupted. The user only heard: "{heard}". '
-            f'They did not hear: "{unheard}". If it still matters, finish it briefly before answering; '
-            "otherwise answer them.]"
-        )
+        # States facts only; how to respond is left to the agent's own prompt.
+        not_heard = f' Not heard: "{unheard}"' if unheard else ""
+        return f'[Note: the caller spoke over your last reply. They heard: "{heard}".{not_heard}]'
 
     @staticmethod
     def _build_interruption_hint_item(heard_text: str, unheard_text: Optional[str] = None) -> dict:

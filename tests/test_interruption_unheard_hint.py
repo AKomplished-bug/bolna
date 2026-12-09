@@ -78,13 +78,15 @@ async def test_barge_in_keeps_heard_in_history_and_hands_the_rest_to_the_hint():
 
 def test_hint_names_the_unheard_rest():
     text = OpenAICompatibleLLM._interruption_hint_text("Your balance is", "one lakh twenty four thousand.")
-    assert 'The user only heard: "Your balance is"' in text
-    assert 'They did not hear: "one lakh twenty four thousand."' in text
+    assert text == (
+        '[Note: the caller spoke over your last reply. They heard: "Your balance is". '
+        'Not heard: "one lakh twenty four thousand."]'
+    )
 
 
-def test_hint_without_unheard_rest_keeps_the_old_wording():
+def test_hint_without_unheard_rest_only_says_what_was_heard():
     text = OpenAICompatibleLLM._interruption_hint_text("Your balance is", "")
-    assert text == '[Your previous response was interrupted. The user only heard: "Your balance is". Adapt accordingly.]'
+    assert text == '[Note: the caller spoke over your last reply. They heard: "Your balance is".]'
 
 
 def test_chat_completions_gets_the_hint_once_before_the_latest_user_turn():
@@ -101,7 +103,7 @@ def test_chat_completions_gets_the_hint_once_before_the_latest_user_turn():
     second = llm._with_interruption_hint(messages)
 
     assert [m["role"] for m in first] == ["system", "user", "assistant", "system", "user"]
-    assert "They did not hear" in first[3]["content"]
+    assert 'Not heard: "one lakh."' in first[3]["content"]
     assert second == messages
     assert len(messages) == 4  # the caller's history list is never modified
 
