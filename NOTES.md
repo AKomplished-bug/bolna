@@ -1,6 +1,6 @@
 # Notes
 
-Branch: `feat/voice-naturalness` on my fork. Audio is in `audio/`, the interrupted turn is in `INTERRUPTED_TURN.md`.
+Branch: [`feat/voice-naturalness`](https://github.com/AKomplished-bug/bolna/tree/feat/voice-naturalness) on my fork. Audio is in `audio/`, the interrupted turn is in `INTERRUPTED_TURN.md`.
 
 ## Getting it to run first
 
