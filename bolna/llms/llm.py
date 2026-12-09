@@ -79,8 +79,8 @@ class BaseLLM:
         """
         pass
 
-    def set_interruption_hint(self, heard_text):
-        """Record what the user heard before barge-in. Consumed on next request."""
+    def set_interruption_hint(self, heard_text, unheard_text=None):
+        """Record what the user heard (and the cut-off rest) before barge-in. Consumed on next request."""
         pass
 
     def cancel_in_flight_response(self):

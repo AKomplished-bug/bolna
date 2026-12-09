@@ -1551,11 +1551,11 @@ class TaskManager(BaseManager):
         except Exception as e:
             logger.debug(f"Failed to invalidate response chain: {e}")
 
-    def _set_interruption_hint(self, heard_text):
+    def _set_interruption_hint(self, heard_text, unheard_text=None):
         try:
             llm = self._active_llm_client()
             if llm is not None:
-                llm.set_interruption_hint(heard_text)
+                llm.set_interruption_hint(heard_text, unheard_text)
         except Exception as e:
             logger.debug(f"Failed to set interruption hint: {e}")
 
@@ -2934,6 +2934,13 @@ class TaskManager(BaseManager):
                 return (msg.get("content") or "").strip()
         return ""
 
+    @staticmethod
+    def _unheard_rest(full_reply, heard):
+        """The part of the reply after what the caller heard; empty if the heard text can't be placed."""
+        heard = (heard or "").strip()
+        start = full_reply.find(heard) if heard else -1
+        return full_reply[start + len(heard) :].strip() if start != -1 else ""
+
     def update_transcript_for_interruption(self, original_stream, heard_text):
         """Trim original response to match what was actually heard."""
         if original_stream is None:
@@ -3375,6 +3382,20 @@ class TaskManager(BaseManager):
                         f"sync_history: heard aligned to {end}/{len(sent_text)} chars, using LLM text {response_heard[-20:]!r}"
                     )
 
+            # What the LLM wrote for the cut reply, read before the trims below replace it with the heard part.
+            full_reply = next(
+                (
+                    m.get("content") or ""
+                    for m in reversed(self.conversation_history.messages)
+                    if m.get("role") == ChatRole.ASSISTANT
+                    and (
+                        (target_response_uid is not None and m.get("response_uid") == target_response_uid)
+                        or (target_turn_id is not None and m.get("turn_id") == target_turn_id)
+                    )
+                ),
+                "",
+            )
+
             # The duplicate check must compare a regenerated reply with what the caller heard, not what was sent.
             if self._last_spoken_assistant and self._last_spoken_assistant[0] == target_turn_id:
                 self._last_spoken_assistant = (target_turn_id, response_heard) if response_heard else None
@@ -3418,7 +3439,7 @@ class TaskManager(BaseManager):
                 self.conversation_history.sync_interim_turn_after_interruption(
                     target_turn_id, response_heard, self.update_transcript_for_interruption
                 )
-            self._set_interruption_hint(response_heard)
+            self._set_interruption_hint(response_heard, self._unheard_rest(full_reply, response_heard))
 
         except Exception as e:
             logger.error(f"sync_history failed: {e}")

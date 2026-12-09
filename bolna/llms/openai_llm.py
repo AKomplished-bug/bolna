@@ -345,7 +345,7 @@ class OpenAiLLM(OpenAICompatibleLLM):
         model_args = {
             **self.model_args,
             "response_format": response_format,
-            "messages": strip_internal_keys(messages),
+            "messages": strip_internal_keys(self._with_interruption_hint(messages)),
             "stream": True,
             "stream_options": {"include_usage": True},
         }

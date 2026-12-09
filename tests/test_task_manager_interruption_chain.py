@@ -138,7 +138,7 @@ class TestHelperRouting:
     def test_set_interruption_hint_routes_to_llm(self):
         tm = _make_task_manager()
         tm._set_interruption_hint("the user heard this")
-        tm.tools["llm_agent"].llm.set_interruption_hint.assert_called_once_with("the user heard this")
+        tm.tools["llm_agent"].llm.set_interruption_hint.assert_called_once_with("the user heard this", None)
 
     def test_cancel_in_flight_routes_to_llm(self):
         tm = _make_task_manager()
@@ -214,7 +214,7 @@ class TestOverrideNodeRouting:
     def test_interruption_hint_follows_the_override(self):
         tm, override_llm = self._tm_with_override()
         tm._set_interruption_hint("heard")
-        override_llm.set_interruption_hint.assert_called_once_with("heard")
+        override_llm.set_interruption_hint.assert_called_once_with("heard", None)
         tm.tools["llm_agent"].llm.set_interruption_hint.assert_not_called()
 
     def test_cancel_in_flight_follows_the_override(self):

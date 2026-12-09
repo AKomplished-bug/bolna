@@ -337,6 +337,7 @@ class OpenAICompatibleLLM(BaseLLM):
     def _build_responses_input(self, messages):
         """Build (instructions, input_items): chained when the head completed and tool outputs are in, else full history."""
         hint = self._interruption_hint
+        unheard = self._take_interruption_unheard()
         self._interruption_hint = None
 
         chained = bool(self.previous_response_id)
@@ -369,23 +370,52 @@ class OpenAICompatibleLLM(BaseLLM):
             # Full history holds only what was heard, so a reply nobody heard leaves nothing to qualify.
             if hint is not None and not hint.strip():
                 hint = None
-        hint_items = [] if hint is None else [self._build_interruption_hint_item(hint)]
+        hint_items = [] if hint is None else [self._build_interruption_hint_item(hint, unheard)]
         return instructions, [*history_items, *hint_items, *new_items]
 
     @staticmethod
-    def _build_interruption_hint_item(heard_text: str) -> dict:
+    def _interruption_hint_text(heard_text: str, unheard_text: Optional[str] = None) -> str:
         heard = (heard_text or "").strip()
+        unheard = (unheard_text or "").strip()
+        if not unheard:
+            return f'[Your previous response was interrupted. The user only heard: "{heard}". Adapt accordingly.]'
+        return (
+            f'[Your previous response was interrupted. The user only heard: "{heard}". '
+            f'They did not hear: "{unheard}". If it still matters, finish it briefly before answering; '
+            "otherwise answer them.]"
+        )
+
+    @staticmethod
+    def _build_interruption_hint_item(heard_text: str, unheard_text: Optional[str] = None) -> dict:
         return {
             "type": ResponseItemType.MESSAGE,
             "role": "developer",
-            "content": (
-                f'[Your previous response was interrupted. The user only heard: "{heard}". Adapt accordingly.]'
-            ),
+            "content": OpenAICompatibleLLM._interruption_hint_text(heard_text, unheard_text),
         }
 
-    def set_interruption_hint(self, heard_text: Optional[str]) -> None:
-        """Record what the user heard before barge-in. Consumed on next build."""
+    def set_interruption_hint(self, heard_text: Optional[str], unheard_text: Optional[str] = None) -> None:
+        """Record what the user heard, and the cut-off rest, before barge-in. Consumed on next build."""
         self._interruption_hint = "" if heard_text is None else heard_text
+        self._interruption_unheard = unheard_text
+
+    def _take_interruption_unheard(self) -> Optional[str]:
+        unheard = getattr(self, "_interruption_unheard", None)
+        self._interruption_unheard = None
+        return unheard
+
+    def _with_interruption_hint(self, messages: list) -> list:
+        """Chat Completions: the hint rides this one request, as a system message before the latest user turn.
+        It is never written to history. A reply nobody heard was removed from history, so it gets no hint."""
+        hint = getattr(self, "_interruption_hint", None)
+        unheard = self._take_interruption_unheard()
+        self._interruption_hint = None
+        if not hint or not hint.strip():
+            return messages
+        note = {"role": ChatRole.SYSTEM, "content": self._interruption_hint_text(hint, unheard)}
+        last_user = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == ChatRole.USER), None)
+        if last_user is None:
+            return [*messages, note]
+        return [*messages[:last_user], note, *messages[last_user:]]
 
     def _extract_new_input(self, messages):
         """Send only items after the last assistant; prior context (including system) lives on the chain."""
@@ -468,6 +498,7 @@ class OpenAICompatibleLLM(BaseLLM):
         self._in_flight_response_id = None
         self._pending_call_ids = set()
         self._interruption_hint = None
+        self._interruption_unheard = None
 
     def _on_response_created(self, response_id):
         self.previous_response_id = response_id
